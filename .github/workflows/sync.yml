@@ -1,0 +1,49 @@
+name: BrainsFollower background sync
+
+# Pings the protected /api/cron endpoint of the BrainsFollower dashboard so
+# Telegram polling, signal following and position checks keep running while
+# nobody has the dashboard tab open.
+#
+# GitHub's shortest cron interval is 5 minutes and scheduled runs can be late
+# or skipped, so each scheduled run stays alive for 5 h 50 min and pings about
+# once a minute. Runs start at 00:10, 06:10, 12:10 and 18:10 UTC.
+
+on:
+  schedule:
+    - cron: '10 0,6,12,18 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: brainsfollower-sync
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - name: Ping the sync endpoint every minute
+        env:
+          SYNC_URL: ${{ secrets.SYNC_URL }}
+          SYNC_KEY: ${{ secrets.SYNC_KEY }}
+        run: |
+          set -u
+          if [ -z "${SYNC_URL:-}" ] || [ -z "${SYNC_KEY:-}" ]; then
+            echo "::error::SYNC_URL or SYNC_KEY secret is missing"
+            exit 1
+          fi
+          end=$(( $(date +%s) + 5*3600 + 50*60 ))
+          last_ok="none"
+          while [ "$(date +%s)" -lt "$end" ]; do
+            code=$(curl -sS -m 50 -o /dev/null -w '%{http_code}' -X POST \
+              -H 'content-type: application/json' -H "x-cron-key: ${SYNC_KEY}" \
+              -d '{}' "${SYNC_URL}" || echo 000)
+            last_ok="$code"
+            echo "$(date -u +%FT%TZ) ping -> HTTP ${code}"
+            sleep 60
+          done
+          echo "Run window finished (last HTTP ${last_ok}). The next scheduled run takes over."
